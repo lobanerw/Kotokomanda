@@ -1,0 +1,4 @@
+project_id = "wgkiyagovkuardpurerf"
+
+[functions.kotokomanda]
+verify_jwt = true
