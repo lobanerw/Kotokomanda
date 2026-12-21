@@ -63,7 +63,7 @@ Deno.serve(async (req: Request) => {
 
   const url = Deno.env.get("SUPABASE_URL");
   const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  const serviceKey = Deno.env.get("SUPABASE_SECRET_KEY") || Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (!url || !anonKey || !serviceKey) return reply(500, { error: "Сервер Supabase не настроен." });
 
   const authClient = createClient(url, anonKey, { auth: { persistSession: false, autoRefreshToken: false } });
@@ -71,7 +71,7 @@ Deno.serve(async (req: Request) => {
   if (authError || !userData.user) return reply(401, { error: "Сессия недействительна. Войди снова." });
   const userId = userData.user.id;
 
-  let body: { task?: unknown };
+  let body: { task?: unknown; includeAudio?: unknown };
   try { body = await req.json(); }
   catch { return reply(400, { error: "Тело запроса должно быть JSON." }); }
 
@@ -131,12 +131,46 @@ Deno.serve(async (req: Request) => {
     }).eq("id", taskRow.id).eq("user_id", userId);
     if (updateError) throw new Error("Не удалось обновить статус задачи.");
 
+    let audio: { base64: string; mimeType: string; voiceId: string } | null = null;
+    let audioError: string | null = null;
+    if (body.includeAudio === true) {
+      try {
+        const elevenKey = Deno.env.get("ELEVENLABS_API_KEY");
+        if (!elevenKey) throw new Error("Не настроен секрет ELEVENLABS_API_KEY.");
+        const voiceId = Deno.env.get("ELEVENLABS_VOICE_ID") || "TOpPPdZFlJSA22SJ2wt2";
+        const ttsResponse = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}?output_format=mp3_44100_128`, {
+          method: "POST",
+          headers: { "xi-api-key": elevenKey, "Content-Type": "application/json", "Accept": "audio/mpeg" },
+          body: JSON.stringify({
+            text: answer,
+            model_id: "eleven_multilingual_v2",
+            voice_settings: { stability: 0.5, similarity_boost: 0.75 }
+          }),
+          signal: AbortSignal.timeout(60000)
+        });
+        if (!ttsResponse.ok) {
+          const detail = await ttsResponse.text().catch(() => "");
+          throw new Error(detail.slice(0, 400) || `ElevenLabs вернул статус ${ttsResponse.status}`);
+        }
+        const bytes = new Uint8Array(await ttsResponse.arrayBuffer());
+        let binary = "";
+        for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+          binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+        }
+        audio = { base64: btoa(binary), mimeType: "audio/mpeg", voiceId };
+      } catch (error) {
+        audioError = error instanceof Error ? error.message : "Не удалось создать озвучку.";
+      }
+    }
+
     return reply(200, {
       taskId: taskRow.id,
       agent: { id: agentId, name: agent.name },
       routingReason: typeof route.reason === "string" ? route.reason : "",
       answer,
-      audits: reviews.map(({ key, name, review }) => ({ id: key, name, review }))
+      audits: reviews.map(({ key, name, review }) => ({ id: key, name, review })),
+      audio,
+      audioError
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Неизвестная ошибка.";
