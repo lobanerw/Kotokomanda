@@ -1,0 +1,12 @@
+{
+  "name": "kotokomanda",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A coordinated multi-agent assistant powered by Groq",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  }
+}
