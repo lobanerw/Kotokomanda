@@ -31,7 +31,7 @@ function reply(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: corsHeaders });
 }
 
-async function askGroq(messages: Array<{ role: string; content: string }>, temperature = 0.3, jsonMode = false) {
+async function askGroq(messages: Array<{ role: string; content: string }>, temperature = 0.3, jsonMode = false, maxTokens = 2048) {
   const apiKey = Deno.env.get("GROQ_API_KEY");
   if (!apiKey) throw new Error("На сервере не настроен секрет GROQ_API_KEY.");
 
@@ -42,7 +42,7 @@ async function askGroq(messages: Array<{ role: string; content: string }>, tempe
       model: Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-20b",
       messages,
       temperature,
-      max_completion_tokens: 4096,
+      max_completion_tokens: maxTokens,
       ...( (Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-20b").includes("gpt-oss") ? { reasoning_effort: "low" } : {} ),
       ...(jsonMode ? { response_format: { type: "json_object" } } : {})
     }),
@@ -97,7 +97,7 @@ Deno.serve(async (req: Request) => {
     const routeText = await askGroq([
       { role: "system", content: ROUTER_PROMPT },
       { role: "user", content: task }
-    ], 0, true);
+    ], 0, true, 128);
 
     let route: { agentId?: string; reason?: string };
     try { route = JSON.parse(routeText); }
@@ -106,14 +106,18 @@ Deno.serve(async (req: Request) => {
     const agentId = typeof route.agentId === "string" && Object.hasOwn(AGENTS, route.agentId) ? route.agentId : "";
     if (!agentId) throw new Error("Координатор не выбрал доступного специалиста.");
     const agent = AGENTS[agentId];
-    const { error: routeError } = await db.from("tasks").update({ selected_agent: agentId, routing_reason: typeof route.reason === "string" ? route.reason : null }).eq("id", taskRow.id).eq("user_id", userId);
-    if (routeError) throw new Error("Не удалось сохранить выбор агента.");
     console.log("Agent selected", taskRow.id, agentId);
 
-    const answer = await askGroq([
-      { role: "system", content: agent.system },
-      { role: "user", content: task }
-    ], 0.4);
+    const isCodeTask = /код|программ|скрипт|функци|api|html|css|javascript|typescript|python|sql|роблокс|unity|unreal|android|приложени/i.test(task);
+    const answerMaxTokens = isCodeTask ? 4096 : 2048;
+    const [routeUpdate, answer] = await Promise.all([
+      db.from("tasks").update({ selected_agent: agentId, routing_reason: typeof route.reason === "string" ? route.reason : null }).eq("id", taskRow.id).eq("user_id", userId),
+      askGroq([
+        { role: "system", content: agent.system },
+        { role: "user", content: task }
+      ], 0.4, false, answerMaxTokens)
+    ]);
+    if (routeUpdate.error) throw new Error("Не удалось сохранить выбор агента.");
 
     const { error: runError } = await db.from("agent_runs").insert({ task_id: taskRow.id, user_id: userId, agent_key: agentId, agent_name: agent.name, output: answer });
     if (runError) throw new Error("Не удалось сохранить результат агента.");
@@ -123,7 +127,7 @@ Deno.serve(async (req: Request) => {
       review: await askGroq([
         { role: "system", content: auditor.system },
         { role: "user", content: `Задача пользователя:\n${task}\n\nОтвет специалиста (${agent.name}):\n${answer}` }
-      ], 0.1)
+      ], 0.1, false, 512)
     })));
 
 
